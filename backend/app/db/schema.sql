@@ -4,14 +4,14 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
-CREATE TABLE organizations (
+CREATE TABLE IF NOT EXISTS organizations (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name        text NOT NULL,
     widget_key  text NOT NULL UNIQUE,          -- public key used by the website chat widget
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id        uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     email         text NOT NULL UNIQUE,
@@ -20,7 +20,7 @@ CREATE TABLE users (
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE documents (
+CREATE TABLE IF NOT EXISTS documents (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id      uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     title       text NOT NULL,
@@ -28,11 +28,15 @@ CREATE TABLE documents (
     source_ref  text,                          -- file name or URL
     status      text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'ready', 'failed')),
     error       text,
-    created_at  timestamptz NOT NULL DEFAULT now()
+    page_count  int,
+    chunk_count int NOT NULL DEFAULT 0,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS documents_org ON documents (org_id, created_at DESC);
 
 -- One row per chunk of a document. The vector size must match EMBEDDING_DIMENSIONS (768).
-CREATE TABLE chunks (
+CREATE TABLE IF NOT EXISTS chunks (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id       uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     document_id  uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -44,18 +48,18 @@ CREATE TABLE chunks (
     created_at   timestamptz NOT NULL DEFAULT now(),
     UNIQUE (document_id, chunk_index)
 );
-CREATE INDEX chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);  -- vector search
-CREATE INDEX chunks_tsv_gin ON chunks USING gin (tsv);                                   -- keyword search
-CREATE INDEX chunks_org ON chunks (org_id);
+CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);  -- vector search
+CREATE INDEX IF NOT EXISTS chunks_tsv_gin ON chunks USING gin (tsv);                                   -- keyword search
+CREATE INDEX IF NOT EXISTS chunks_org ON chunks (org_id);
 
-CREATE TABLE conversations (
+CREATE TABLE IF NOT EXISTS conversations (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id      uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     visitor_id  text,                          -- anonymous id from the widget
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE messages (
+CREATE TABLE IF NOT EXISTS messages (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id           uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     conversation_id  uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -69,10 +73,10 @@ CREATE TABLE messages (
     latency_ms       int,
     created_at       timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX messages_conversation ON messages (conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id, created_at);
 
 -- Questions the assistant could not answer, handed to a human agent.
-CREATE TABLE tickets (
+CREATE TABLE IF NOT EXISTS tickets (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id           uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     conversation_id  uuid REFERENCES conversations(id) ON DELETE SET NULL,
@@ -82,10 +86,10 @@ CREATE TABLE tickets (
     assigned_to      uuid REFERENCES users(id) ON DELETE SET NULL,
     created_at       timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX tickets_org_status ON tickets (org_id, status);
+CREATE INDEX IF NOT EXISTS tickets_org_status ON tickets (org_id, status);
 
 -- Results of accuracy test runs (evals).
-CREATE TABLE eval_runs (
+CREATE TABLE IF NOT EXISTS eval_runs (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id          uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     question_count  int NOT NULL,

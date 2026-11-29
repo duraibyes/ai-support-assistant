@@ -39,19 +39,50 @@ Every answer is traced in Langfuse (prompt, retrieved chunks, provider, tokens, 
 
 Embeddings deliberately do **not** fall back: vectors from different models can't share an index.
 
+## Document ingestion
+
+Upload a PDF, text or Markdown file, or paste text/FAQ content. The API returns immediately with `status: pending`; processing runs in the background:
+
+1. **Parse** (`app/ingest/parse.py`): text per page, so answers can cite the page. Blank pages are skipped; scanned pages use OCR when Tesseract is installed (optional).
+2. **Chunk** (`app/ingest/chunk.py`): ~1,200-character chunks with ~200 characters of overlap, split on paragraphs, then sentences, then words. Chunks never cross a page.
+3. **Embed** (`app/embeddings.py`): `gemini-embedding-2` at 768 dimensions, in batches of 20, retrying on rate limits. Documents and questions get different prefixes (`title: … | text: …` vs `task: question answering | query: …`), as the model expects for retrieval.
+4. **Store**: chunks and vectors are written in one transaction, then the document becomes `ready` (or `failed` with the error message).
+
+Every query is scoped by `org_id`; tests check that one company can't read or delete another's documents.
+
+## API
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/health` | Database, embedding model and LLM providers status (never keys) |
+| POST | `/api/llm/test` | Check keys and fallback: `{"prompt": "Hello"}` |
+| POST | `/api/orgs` | Create a company: `{"name": "Acme"}` → returns its `id` |
+| POST | `/api/documents` | Upload a file (multipart `file`, optional `title`) |
+| POST | `/api/documents/text` | Paste content: `{"title", "content", "source_type": "text" \| "faq"}` |
+| GET | `/api/documents` | List documents with status and chunk count |
+| GET | `/api/documents/{id}` | One document's status |
+| DELETE | `/api/documents/{id}` | Delete a document and its chunks |
+
+Document endpoints take the company in an `X-Org-Id` header for now. This is temporary: it is replaced by login-based auth when the admin dashboard is built.
+
 ## Project structure
 
 ```
 backend/
   app/
-    main.py              FastAPI app: /health, /api/llm/test
+    main.py              FastAPI app and startup wiring
     config.py            settings from environment variables
+    embeddings.py        Gemini embeddings: prefixes, batching, retries
+    api/                 orgs.py, documents.py, deps.py
+    ingest/              parse.py, chunk.py, service.py
     llm/
       gateway.py         ordered fallback + cooldown
       types.py           Message, LLMResult, error kinds
       providers/         gemini.py, openai_provider.py, anthropic_provider.py
-    db/schema.sql        tables, pgvector + full-text indexes
-  tests/test_gateway.py  fallback, cooldown and key-skipping tests
+    db/
+      schema.sql         tables, pgvector + full-text indexes
+      pool.py, migrate.py
+  tests/                 gateway, parsing, chunking, embeddings, database integration
 frontend/                Next.js dashboard and chat widget (next)
 ```
 
@@ -61,21 +92,36 @@ frontend/                Next.js dashboard and chat widget (next)
 cd backend
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env        # then add at least GEMINI_API_KEY
-pytest                      # gateway tests, no API keys needed
+cp .env.example .env        # add GEMINI_API_KEY and DATABASE_URL
+python -m app.db.migrate    # create tables (safe to re-run)
 uvicorn app.main:app --reload
 ```
 
-- `GET http://localhost:8000/health` shows which providers are active (never the keys).
-- `POST http://localhost:8000/api/llm/test` with `{"prompt": "Hello"}` checks your keys and the fallback order.
-- API docs: `http://localhost:8000/docs`
+Database: create a free Postgres on [Neon](https://neon.tech) or Supabase (both include pgvector) and put its connection string in `DATABASE_URL`.
 
-Database: create a free Neon or Supabase Postgres, put its URL in `DATABASE_URL`, and run `backend/app/db/schema.sql`.
+Open `http://localhost:8000/docs` to try every endpoint in the browser, or:
+
+```bash
+curl -X POST localhost:8000/api/orgs -H "Content-Type: application/json" -d '{"name":"Demo Store"}'
+# copy the "id" from the response
+curl -X POST localhost:8000/api/documents -H "X-Org-Id: <id>" -F "file=@policy.pdf"
+curl localhost:8000/api/documents -H "X-Org-Id: <id>"     # status: pending -> ready
+```
+
+### Tests
+
+```bash
+pytest                                   # unit tests, no keys or database needed
+TEST_DATABASE_URL=postgresql://... pytest  # also runs the database integration tests
+```
+
+Use a throwaway database for `TEST_DATABASE_URL`: the integration tests reset its schema.
 
 ## Roadmap
 
 - [x] Project structure, multi-provider LLM gateway with fallback and cooldown, database schema
-- [ ] Document ingestion: upload, parse, OCR, chunk, embed
+- [x] Document ingestion: upload, parse, optional OCR, chunk, embed, store; status tracking; tenant isolation
+- [ ] Move background processing to a job queue for large uploads
 - [ ] Hybrid search + answers with citations (streaming)
 - [ ] Human handoff tickets (tool calling)
 - [ ] Next.js admin dashboard + embeddable chat widget

@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     embedding_provider: str = "gemini"
     embedding_model: str = "gemini-embedding-2"
     embedding_dimensions: int = 768
+    embedding_batch_size: int = 20
+    embedding_max_retries: int = 3
+
+    # Ingestion
+    max_upload_mb: int = 15
+    chunk_max_chars: int = 1200
+    chunk_overlap_chars: int = 200
 
     database_url: str | None = None
 
